@@ -4,11 +4,18 @@
 # The project has two parts, released apart, each under its own tags:
 #
 #   android   android/vX.Y.Z   Bumps the version, builds and signs the APK on this computer
-#                              and publishes it as a GitHub release. Nothing is signed in
-#                              CI: the key stays on this computer (docs/signing.md). The
-#                              installed apps read these releases for updates
-#                              (update/Updater.kt), so a release is offered on the phone as
-#                              soon as it is published.
+#                              and publishes it as a GitHub release and to the F-Droid repo
+#                              of the hwnhub channel. Nothing is signed in CI: the key stays
+#                              on this computer (docs/signing.md). The installed apps read
+#                              the GitHub releases for updates (update/Updater.kt), so a
+#                              release is offered on the phone as soon as it is published;
+#                              F-Droid clients find it in the channel. The release notes are
+#                              committed with the bump (fastlane changelogs/<versionCode>.txt),
+#                              so the tag carries what the F-Droid client shows as "what's new".
+#   hwnhub    android/vX.Y.Z   Publishes the APK of an existing GitHub release to the channel
+#                              again, for a release whose channel push failed after the tag
+#                              was out. It takes the release's own APK, so the channel serves
+#                              the same file the in-app updater does.
 #   server    server/vX.Y.Z    Bumps the relay's version, runs its tests and publishes
 #                              server/ as a tarball on a GitHub release.
 #   deploy                     Puts a released server version on the host the owner's
@@ -17,6 +24,11 @@
 #
 # An APK that does not carry the release certificate is refused: Android would not take it
 # as an update, and the way round that is uninstalling the app, which deletes its record.
+#
+# The APK is placed into the channel by hwnhub's own publish-apk.sh, from a fresh clone of
+# hwnhub in the work folder, so ~/git/hwnhub is not touched. The channel commit is made and
+# checked before anything is pushed, so an Android release reaches both places or neither;
+# only the push of gh-pages, the last step, may fall behind the GitHub release.
 set -euo pipefail
 
 REPO="hawwwran/wake-tracker"
@@ -29,6 +41,15 @@ VERSION_FILE="app/build.gradle.kts"
 SERVER_VERSION_FILE="server/VERSION.md"
 # What of server/ goes to a host. test.sh stays behind: it is for this computer.
 SERVER_FILES=(api.php .htaccess VERSION.md README.md)
+# What the F-Droid client shows about the app: title, summary, description, icon, and per
+# build the release notes.
+METADATA_DIR="fastlane/metadata/android"
+CATEGORY="System"
+
+HWNHUB_REPO="hawwwran/hwnhub"
+HWNHUB_URL="https://hawwwran.github.io/hwnhub"
+# Where publish-apk.sh looks for the key that signs the F-Droid repo's index.
+HWNHUB_FDROID_KEY_DIR="$HOME/.config/hwnhub/fdroid"
 # No file watching: the clone is built once and thrown away.
 GRADLE=(./gradlew --console=plain --quiet --no-watch-fs)
 
@@ -38,13 +59,19 @@ describe() {
   "spec": 1,
   "actions": [
     {"id": "android", "label": "Android app",
-     "summary": "Bumps the version, builds and signs the APK on this computer and attaches it to a GitHub release, where the installed apps find it.",
+     "summary": "Bumps the version, builds and signs the APK on this computer and publishes it as a GitHub release, where the installed apps find it, and to the F-Droid repo of the hwnhub channel.",
      "kind": "release",
      "tag": "android/v{version}",
      "paths": ["!server/"],
      "notes": true,
      "dry_run": true,
-     "notes_context": "Wake Tracker is an Android app that shows when the phone's screen was on: a total per day, the first and last time of each day, and summaries per day, week, workweek and weekend. It reads Android's own usage log, so it records without running, and it can share its record, encrypted, with paired phones through a relay. The notes are shown in the app when it offers the update, as plain text: short bullets about what changed for the person using it."},
+     "notes_context": "Wake Tracker is an Android app that shows when the phone's screen was on: a total per day, the first and last time of each day, and summaries per day, week, workweek and weekend. It reads Android's own usage log, so it records without running, and it can share its record, encrypted, with paired phones through a relay. The notes are shown in the app when it offers the update, and by the F-Droid client as what's new, as plain text of at most 500 characters: short bullets about what changed for the person using it."},
+    {"id": "hwnhub", "label": "hwnhub channel",
+     "summary": "Publishes the APK of an existing GitHub release to the F-Droid repo of the hwnhub channel.",
+     "kind": "publish",
+     "tag": "android/v{version}",
+     "from_branch": true,
+     "dry_run": true},
     {"id": "server", "label": "Relay server",
      "summary": "Bumps the relay's version, runs its tests and attaches server/ as a tarball to a GitHub release.",
      "kind": "release",
@@ -105,8 +132,36 @@ file_version() {
     sed -n -E 's/^ *versionName = "([^"]+)".*/\1/p' "$1/$VERSION_FILE"
 }
 
+file_code() {
+    sed -n -E 's/^ *versionCode = ([0-9]+).*/\1/p' "$1/$VERSION_FILE"
+}
+
+# The versionCode the tag $1 was released with, read in the repository at $2; nothing when
+# it lacks the tag.
+tag_code() {
+    git -C "$2" show "$1:$VERSION_FILE" 2>/dev/null | sed -n -E 's/^ *versionCode = ([0-9]+).*/\1/p'
+}
+
 server_file_version() {
     sed -n 's/^version: *//p' "$1/$SERVER_VERSION_FILE"
+}
+
+# Fields ("version", "version_code") of the app's entry in the channel as it is served now,
+# from one copy of apps.json, separated by spaces; nothing when the app is not there yet.
+# Fails when the channel cannot be read. The query and the header get past GitHub Pages'
+# cache, which keeps apps.json for up to 10 minutes.
+channel_field() {
+    local apps
+    apps=$(curl -fsS --max-time 15 -H 'Cache-Control: no-cache' \
+        "$HWNHUB_URL/apps.json?t=$(date +%s%N)" 2>/dev/null) || return 1
+    printf '%s' "$apps" | python3 -c '
+import json, sys
+try:
+    apps = json.load(sys.stdin)
+except ValueError:
+    sys.exit(1)
+entry = next((a for a in apps if a.get("app_id") == sys.argv[1] and a.get("kind") == "apk"), None)
+print(" ".join(str(entry.get(field, "")) for field in sys.argv[2:]) if entry else "")' "$APP_ID" "$@"
 }
 
 # version.json at the root says which version of each part the sources are at.
@@ -210,6 +265,47 @@ check_github() {
     echo "::ok $REPO is public, so the apps can read its releases"
 }
 
+check_hwnhub_repo() {
+    if [ "$(gh api "repos/$HWNHUB_REPO" --jq .permissions.push 2>/dev/null)" != true ]; then
+        echo "::fail No push access to $HWNHUB_REPO"
+        return 1
+    fi
+    echo "::ok Can push to $HWNHUB_REPO"
+    # run takes publish-apk.sh from a fresh clone of hwnhub, not from ~/git/hwnhub.
+    if ! gh api "repos/$HWNHUB_REPO/contents/publish-apk.sh" --jq .name >/dev/null 2>&1; then
+        echo "::fail $HWNHUB_REPO has no publish-apk.sh on its default branch"
+        return 1
+    fi
+    echo "::ok $HWNHUB_REPO has publish-apk.sh"
+}
+
+check_channel() {
+    local ready=0
+    need_tool python3 "it reads the channel's list of apps" python3 || ready=1
+    need_tool curl "it asks the channel which build it serves" curl || ready=1
+    if command -v fdroid >/dev/null 2>&1; then
+        echo "::ok fdroid is installed"
+    else
+        echo "::fail fdroid is not installed; it makes and signs the F-Droid repo's index"
+        echo "::hint See 'One-time setup' in hwnhub's README"
+        ready=1
+    fi
+    if [ -f "$(project_dir)/$METADATA_DIR/en-US/summary.txt" ]; then
+        echo "::ok The F-Droid listing texts are in $METADATA_DIR"
+    else
+        echo "::fail No $METADATA_DIR/en-US/summary.txt: the F-Droid listing needs it"
+        ready=1
+    fi
+    if [ -f "$HWNHUB_FDROID_KEY_DIR/keystore.p12" ] && [ -f "$HWNHUB_FDROID_KEY_DIR/keystore-pass" ]; then
+        echo "::ok The hwnhub F-Droid repo key is in place"
+    else
+        echo "::fail The hwnhub F-Droid repo key is not in $HWNHUB_FDROID_KEY_DIR"
+        echo "::hint Restore keystore.p12 and keystore-pass from the backup: hwnhub's README"
+        ready=1
+    fi
+    return "$ready"
+}
+
 check_sdk() {
     if [ -z "$(sdk_tool apksigner)" ] || [ -z "$(sdk_tool aapt2)" ]; then
         echo "::fail No Android SDK with build-tools found"
@@ -255,13 +351,38 @@ check_jdk() {
 check_android() {
     local ready=0
     check_github || ready=1
+    check_hwnhub_repo || ready=1
     check_sdk || ready=1
     if check_jdk; then
         check_key || ready=1
     else
         ready=1
     fi
+    check_channel || ready=1
     echo "::current $(file_version "$(project_dir)")"
+    return "$ready"
+}
+
+check_hwnhub() {
+    local ready=0 fields live live_code
+    check_github || ready=1
+    check_hwnhub_repo || ready=1
+    check_sdk || ready=1
+    check_jdk || ready=1
+    check_channel || ready=1
+    # Unread, the channel would pass for one that does not serve the app yet.
+    if ! fields=$(channel_field version version_code); then
+        echo "::fail Cannot read $HWNHUB_URL/apps.json to see which build the channel serves"
+        echo "::hint GitHub Pages may be down for a moment; check again"
+        return 1
+    fi
+    read -r live live_code <<<"$fields"
+    # Project Manager offers only the tags newer than ::current. A version released again after
+    # a removal keeps its name, while the channel may still serve the removed build: the live
+    # version counts only when its build is its tag's.
+    if [ -n "$live" ] && [ "$(tag_code "android/v$live" "$(project_dir)")" = "$live_code" ]; then
+        echo "::current $live"
+    fi
     return "$ready"
 }
 
@@ -298,8 +419,78 @@ check_deploy() {
     return "$ready"
 }
 
+# check looks for the listing in the checkout; run builds from the pushed branch, which may
+# lack it.
+require_listing() {
+    if [ ! -f "$METADATA_DIR/en-US/summary.txt" ]; then
+        echo "::fail The pushed branch has no $METADATA_DIR/en-US/summary.txt: commit and push the F-Droid listing first"
+        exit 1
+    fi
+}
+
+# Commits $apk, with a freshly signed index, to gh-pages of a fresh hwnhub clone in the work
+# folder ($hub). publish-apk.sh checks the APK first: the app id, the version, the release key,
+# not a debug build. Nothing leaves the machine here.
+build_into_channel() {
+    hub="$PM_WORK_DIR/hwnhub"
+    echo "::step Fetching the hwnhub channel"
+    rm -rf "$hub"
+    if ! git clone --quiet "https://github.com/$HWNHUB_REPO.git" "$hub" </dev/null; then
+        echo "::fail Cloning $HWNHUB_REPO failed; nothing was pushed"
+        exit 1
+    fi
+    if [ ! -x "$hub/publish-apk.sh" ]; then
+        echo "::fail $HWNHUB_REPO has no publish-apk.sh on its default branch; nothing was pushed"
+        exit 1
+    fi
+
+    echo "::step Placing the APK into the channel's F-Droid repo"
+    # The SDK and the JDK this script found, which need not be the ones on PATH.
+    if ! ANDROID_HOME="$(sdk_dir)" PATH="$(jdk_dir)/bin:$PATH" "$hub/publish-apk.sh" \
+        --apk "$apk" --app-id "$APP_ID" --app-name "$APP_NAME" \
+        --version "$PM_VERSION" --cert-sha256 "$CERT_SHA256" \
+        --metadata-dir "$PWD/$METADATA_DIR" --category "$CATEGORY" \
+        --fdroid-key-dir "$HWNHUB_FDROID_KEY_DIR" </dev/null; then
+        echo "::fail publish-apk.sh refused the APK or could not sign the index; nothing was pushed"
+        exit 1
+    fi
+    # apps.json is the channel's public list of what it serves. publish-apk.sh makes no commit
+    # when the channel serves this build already, so the gh-pages it leaves is checked, not
+    # its last commit.
+    if ! git -C "$hub" show gh-pages:apps.json 2>/dev/null | python3 -c '
+import json, sys
+apps = json.load(sys.stdin)
+sys.exit(0 if any(a.get("app_id") == sys.argv[1] and a.get("kind") == "apk"
+                  and a.get("version") == sys.argv[2] and str(a.get("version_code")) == sys.argv[3]
+                  for a in apps) else 1)' "$APP_ID" "$PM_VERSION" "$(apk_field "$apk" versionCode)"; then
+        echo "::fail gh-pages does not list $APP_ID $PM_VERSION after publish-apk.sh; nothing was pushed"
+        exit 1
+    fi
+}
+
+# Pushes the commit build_into_channel made and waits for GitHub Pages to serve it. Fails, for
+# the caller to say what follows, when the push is refused: another app may have been
+# published meanwhile.
+push_channel() {
+    local code deadline
+    code=$(apk_field "$apk" versionCode)
+    echo "::step Pushing the hwnhub channel"
+    git -C "$hub" push --quiet origin gh-pages </dev/null || return 1
+
+    # The build number, not the version name: a version published again keeps its name.
+    echo "::step Waiting for GitHub Pages to serve build $code"
+    deadline=$((SECONDS + 180))
+    while [ "$SECONDS" -lt "$deadline" ]; do
+        [ "$(channel_field version_code || true)" = "$code" ] && return 0
+        sleep 5
+    done
+    echo "::warn $HWNHUB_URL does not serve build $code after 3 minutes; GitHub Pages may be slow:" \
+        "https://github.com/$HWNHUB_REPO/deployments"
+}
+
 run_android() {
     local current code apk body
+    require_listing
     echo "::step Setting the version to $PM_VERSION"
     current=$(file_version .)
     not_below "$current" "$PM_VERSION"
@@ -307,11 +498,16 @@ run_android() {
     # version already and there is nothing to bump.
     if [ "$current" != "$PM_VERSION" ]; then
         # Android compares versionCode, not the name: every release needs a higher one.
-        code=$(sed -n -E 's/^ *versionCode = ([0-9]+).*/\1/p' "$VERSION_FILE")
+        code=$(file_code .)
         sed -i -E "s/^( *versionCode = )[0-9]+/\1$((code + 1))/; s/^( *versionName = )\"[^\"]+\"/\1\"$PM_VERSION\"/" "$VERSION_FILE"
         set_listed_version android "$PM_VERSION"
     fi
     grep -E "^ *version(Code|Name) = " "$VERSION_FILE"
+    # The notes go into the release commit, where the F-Droid metadata keeps them per build.
+    if [ -s "${PM_NOTES_FILE:-}" ]; then
+        mkdir -p "$METADATA_DIR/en-US/changelogs"
+        cp "$PM_NOTES_FILE" "$METADATA_DIR/en-US/changelogs/$(file_code .).txt"
+    fi
     # A fresh clone lacks the two things git ignores: where the SDK is, and the keystore.
     printf 'sdk.dir=%s\n' "$(sdk_dir)" > local.properties
 
@@ -332,8 +528,11 @@ run_android() {
     echo "::step Verifying the APK"
     verify_apk "$apk"
 
-    git diff --quiet || git commit --quiet -am "Release $PM_TAG"
+    git add "$VERSION_FILE" version.json "$METADATA_DIR"
+    git diff --cached --quiet || git commit --quiet -m "Release $PM_TAG"
     git tag -a "$PM_TAG" -m "$APP_NAME $PM_VERSION"
+
+    build_into_channel
 
     # The app shows the part above the rule when it offers the update (update/Release.kt);
     # what follows the rule is for somebody reading the release on GitHub.
@@ -347,13 +546,16 @@ run_android() {
         echo
         echo "A phone that has the app offers this version by itself, in a bar at the top, within"
         echo "half a day. For a first install, download the APK below and open it on the phone."
+        echo
+        echo "Releases also go to the F-Droid repo of the hwnhub channel: $HWNHUB_URL/"
         if [ -n "${PM_PREVIOUS_TAG:-}" ]; then
             printf '\nFull changelog: https://github.com/%s/compare/%s...%s\n' "$REPO" "$PM_PREVIOUS_TAG" "$PM_TAG"
         fi
     } > "$body"
 
     if [ "${PM_DRY_RUN:-}" = 1 ]; then
-        echo "::warn Dry run: $apk was built and verified, nothing was pushed"
+        echo "::warn Dry run: $apk was built and verified; the release commit and $PM_TAG are in $PWD," \
+            "the channel commit in $hub; nothing was pushed"
         return 0
     fi
 
@@ -372,7 +574,43 @@ run_android() {
             "Remove $PM_TAG on the project's page and release again"
         exit 1
     fi
+    # The release is out by now, and phones find it on GitHub: a channel left behind is for the
+    # 'hwnhub channel' action to catch up, not a failed release.
+    if ! push_channel; then
+        echo "::warn $PM_TAG is out on GitHub, but pushing gh-pages of $HWNHUB_REPO failed (another app" \
+            "may have been published meanwhile); the 'hwnhub channel' action publishes it to the channel"
+    fi
     echo "::url $(gh release view "$PM_TAG" --repo "$REPO" --json url --jq .url)"
+}
+
+run_hwnhub() {
+    local download name apk
+    require_listing
+    echo "::step Fetching the APK of the $PM_TAG release"
+    download="$PM_WORK_DIR/release"
+    # By name, so that the channel gets the file the in-app updater does.
+    name="wake-tracker-$PM_VERSION.apk"
+    if ! gh release download "$PM_TAG" --repo "$REPO" --pattern "$name" --dir "$download" </dev/null; then
+        echo "::fail The $PM_TAG release on GitHub has no $name; the 'Android app' action makes one"
+        exit 1
+    fi
+    apk="$download/$name"
+
+    echo "::step Verifying the APK"
+    verify_apk "$apk"
+
+    build_into_channel
+    if [ "${PM_DRY_RUN:-}" = 1 ]; then
+        echo "::warn Dry run: the channel commit was made in $hub and not pushed"
+        return 0
+    fi
+    echo "::point-of-no-return"
+    if ! push_channel; then
+        echo "::fail Pushing gh-pages of $HWNHUB_REPO failed (another app may have been published meanwhile);" \
+            "run the 'hwnhub channel' action again"
+        exit 1
+    fi
+    echo "::url $HWNHUB_URL/"
 }
 
 run_server() {
@@ -498,6 +736,7 @@ run() {
     : "${PM_VERSION:?}" "${PM_TAG:?}" "${PM_WORK_DIR:?}"
     case "${1:-}" in
         android) : "${PM_PROJECT_DIR:?}" "${PM_DEFAULT_BRANCH:?}" "${PM_SOURCE_COMMIT:?}"; run_android ;;
+        hwnhub) run_hwnhub ;;
         server) : "${PM_DEFAULT_BRANCH:?}" "${PM_SOURCE_COMMIT:?}"; run_server ;;
         deploy) : "${PM_PROJECT_DIR:?}"; run_deploy ;;
         *) echo "::fail Unknown action: ${1:-}"; exit 2 ;;
@@ -507,6 +746,7 @@ run() {
 check() {
     case "${1:-}" in
         android) check_android ;;
+        hwnhub) check_hwnhub ;;
         server) check_server ;;
         deploy) check_deploy ;;
         *) echo "::fail Unknown action: ${1:-}"; return 2 ;;

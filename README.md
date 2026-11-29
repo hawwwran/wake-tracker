@@ -167,6 +167,11 @@ across the top while a newer version is waiting. Tapping it shows what changed; 
 tap downloads the APK, checks it against the size and SHA-256 GitHub lists, and hands it
 to Android's installer (`update/Updater.kt`).
 
+Each release is also in the F-Droid repo of the [hwnhub](https://hawwwran.github.io/hwnhub/)
+channel: add that repo to an F-Droid client once, and the client lists the app and updates
+it. It is the same APK, signed with the same key, so either way of updating works on the
+same install.
+
 Android installs an update only if it carries the same signature as the installed app.
 [The release signing key](docs/signing.md) says which key that is, where it lives and how
 it is backed up. Debug builds are signed with it too, so either kind installs over the
@@ -195,15 +200,19 @@ Remove `files/update-source` afterwards. To go back to the lower version, `adb i
 ## Releasing
 
 Releases are made from Project Manager (`~/git/project-manager`) with the script in
-`.project-manager/release`. It has three actions:
+`.project-manager/release`. It has four actions:
 
 | Action | Tag | What it does |
 |---|---|---|
-| Android app | `android/vX.Y.Z` | Raises `versionCode` and `versionName` in `app/build.gradle.kts`, runs the tests, builds and signs the APK on this computer, checks its certificate, pushes the bump and the tag, and attaches the APK to a GitHub release. From then on the installed apps offer it. |
+| Android app | `android/vX.Y.Z` | Raises `versionCode` and `versionName` in `app/build.gradle.kts`, runs the tests, builds and signs the APK on this computer, checks its certificate, pushes the bump and the tag, and attaches the APK to a GitHub release. From then on the installed apps offer it. The same APK goes to the hwnhub channel through hwnhub's `publish-apk.sh`. The channel commit is made and checked before anything is pushed; only its push, the last step, can fail after the GitHub release is out, and the hwnhub channel action catches that up. |
+| hwnhub channel | `android/vX.Y.Z` | Takes the APK of an existing Android release from GitHub and publishes it to the channel again, for a release whose channel push failed. |
 | Relay server | `server/vX.Y.Z` | Sets the version in `server/VERSION.md`, runs `server/test.sh`, packs `server/` into a tarball, pushes the bump and the tag, and attaches the tarball to a GitHub release. |
 | Deploy the relay | | Takes the tarball of a server release from GitHub, uploads it over FTP to the host named in `deploy.conf`, and runs `server/test.sh` against the relay there. `data/` on the host, where the phones' uploads live, is never touched. |
 
-All three support a dry run, which does everything except pushing and uploading.
+All four support a dry run, which does everything except pushing and uploading.
+
+Removing a fresh Android release on the project's page takes back the tag and the GitHub
+release, not the channel: its APK stays there until a later release replaces it.
 
 `deploy.conf` is not in git: where the owner's relay runs is not this repository's
 business. [`deploy.conf.example`](deploy.conf.example) shows its four lines. The FTP
@@ -211,4 +220,15 @@ password is not in it either; lftp takes it from `~/.netrc`.
 
 The Android release notes are what the app shows when it offers the update, as plain text.
 The script puts a rule under them and the install hint for readers on GitHub below it; the
-app shows only the part above the rule.
+app shows only the part above the rule. The notes are also committed with the version bump
+as `fastlane/metadata/android/en-US/changelogs/<versionCode>.txt`, which the F-Droid client
+shows as what's new (the first 500 characters).
+
+The rest of `fastlane/metadata/android/en-US/` is the channel's listing: title, summary,
+description and the icon. fdroid cannot read the adaptive launcher icon out of the APK, so
+the icon is a PNG rendered from `fastlane/icon.svg`, the launcher icon drawn as one picture:
+
+```bash
+convert -background none -density 512 fastlane/icon.svg -resize 512x512 -strip \
+    PNG24:fastlane/metadata/android/en-US/images/icon.png
+```
