@@ -66,14 +66,34 @@ pushed.
 
 A leaked key lets its holder build an APK the phone accepts as an update, but only if they
 can also publish it as a release of this repository, or talk the owner into installing it
-by hand. Either way the answer is a new key: generate one as below, put the new
-certificate's SHA-256 into `CERT_SHA256` in `.project-manager/release` and into this page,
-and release. The phone then has to uninstall the app and install the new build, which
-starts the record again from what Android's log still holds.
+by hand. Either way the answer is a new key:
 
-```bash
-password=$(openssl rand -hex 24)
-keytool -genkeypair -keystore keystore.jks -storetype PKCS12 -alias wake-tracker \
-    -keyalg RSA -keysize 4096 -validity 10000 \
-    -dname "CN=Wake Tracker, O=hawwwran" -storepass "$password"
-```
+1. Move the old `keystore.jks`, if it is still there, out of the checkout: keytool would
+   open it with the new password and stop. Out of the checkout, not renamed in place:
+   `.gitignore` does not cover a name like `keystore.jks.old`.
+2. Generate the new key. The password goes to keytool through the environment, not on its
+   command line. The last lines print the new certificate's dates and SHA-256 and, once, the
+   password; when keytool fails, no password is printed:
+
+   ```bash
+   export WT_NEW_PASSWORD=$(openssl rand -hex 24)
+   keytool -genkeypair -keystore keystore.jks -storetype PKCS12 -alias wake-tracker \
+       -keyalg RSA -keysize 4096 -validity 10000 \
+       -dname "CN=Wake Tracker, O=hawwwran" -storepass:env WT_NEW_PASSWORD &&
+       chmod 600 keystore.jks &&
+       keytool -list -v -keystore keystore.jks -storepass:env WT_NEW_PASSWORD |
+           grep -E 'Valid from|SHA256:' &&
+       echo "$WT_NEW_PASSWORD"
+   unset WT_NEW_PASSWORD
+   ```
+
+3. Put the password into `WT_KEYSTORE_PASSWORD` and `WT_KEY_PASSWORD` in
+   `~/.gradle/gradle.properties`, and the keystore and the password into the password manager
+   as a new entry, the old one marked as replaced.
+4. Put the SHA-256 into `CERT_SHA256` in `.project-manager/release`, there in lower case and
+   without the colons. On this page it goes into the table as printed and, in the lower-case
+   form, into the expected output under "Checking a build"; the table also takes the file's
+   SHA-256 (`sha256sum keystore.jks`) and the dates. Commit and push: a release runs the
+   pushed script.
+5. Release. The phone then has to uninstall the app and install the new build, which starts
+   the record again from what Android's log still holds.
