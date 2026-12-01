@@ -37,6 +37,13 @@ a debug build from Android Studio installs over a released one and the other way
 Without the keystore a debug build still works, signed with the machine's own debug key,
 and a phone with the real app refuses it.
 
+## Google's developer verification
+
+The package name `com.hawwwran.waketracker` has to be registered with the certificate SHA-256
+above in Google's Android developer verification (the Packages page of the developer console).
+Where that is enforced, a certified phone installs an unregistered app only through Android's
+"advanced flow" or over adb. A new key needs a new registration.
+
 ## Checking a build
 
 ```bash
@@ -72,19 +79,22 @@ by hand. Either way the answer is a new key:
    open it with the new password and stop. Out of the checkout, not renamed in place:
    `.gitignore` does not cover a name like `keystore.jks.old`.
 2. Generate the new key. The password goes to keytool through the environment, not on its
-   command line. The last lines print the new certificate's dates and SHA-256 and, once, the
-   password; when keytool fails, no password is printed:
+   command line. The umask makes keytool create the keystore private (mode 600). The
+   parentheses run it all in a subshell, so neither the umask nor `WT_NEW_PASSWORD` stays
+   set afterwards. The last lines print the new certificate's dates and SHA-256 and, once,
+   the password; when keytool fails, no password is printed:
 
    ```bash
-   export WT_NEW_PASSWORD=$(openssl rand -hex 24)
-   keytool -genkeypair -keystore keystore.jks -storetype PKCS12 -alias wake-tracker \
-       -keyalg RSA -keysize 4096 -validity 10000 \
-       -dname "CN=Wake Tracker, O=hawwwran" -storepass:env WT_NEW_PASSWORD &&
-       chmod 600 keystore.jks &&
-       keytool -list -v -keystore keystore.jks -storepass:env WT_NEW_PASSWORD |
-           grep -E 'Valid from|SHA256:' &&
-       echo "$WT_NEW_PASSWORD"
-   unset WT_NEW_PASSWORD
+   (
+       umask 077
+       export WT_NEW_PASSWORD=$(openssl rand -hex 24)
+       keytool -genkeypair -keystore keystore.jks -storetype PKCS12 -alias wake-tracker \
+           -keyalg RSA -keysize 4096 -validity 10000 \
+           -dname "CN=Wake Tracker, O=hawwwran" -storepass:env WT_NEW_PASSWORD &&
+           keytool -list -v -keystore keystore.jks -storepass:env WT_NEW_PASSWORD |
+               grep -E 'Valid from|SHA256:' &&
+           echo "$WT_NEW_PASSWORD"
+   )
    ```
 
 3. Put the password into `WT_KEYSTORE_PASSWORD` and `WT_KEY_PASSWORD` in
@@ -95,5 +105,6 @@ by hand. Either way the answer is a new key:
    form, into the expected output under "Checking a build"; the table also takes the file's
    SHA-256 (`sha256sum keystore.jks`) and the dates. Commit and push: a release runs the
    pushed script.
-5. Release. The phone then has to uninstall the app and install the new build, which starts
-   the record again from what Android's log still holds.
+5. Register the package name with the new certificate with Google and release. The phone
+   then has to uninstall the app and install the new build, which starts the record again
+   from what Android's log still holds.
