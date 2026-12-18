@@ -48,6 +48,9 @@ CATEGORY="System"
 
 HWNHUB_REPO="hawwwran/hwnhub"
 HWNHUB_URL="https://hawwwran.github.io/hwnhub"
+# The channel's clone borrows this checkout's objects when it is there, and downloads only
+# what it lacks; what the clone checks out still comes from GitHub.
+HWNHUB_LOCAL="$HOME/git/hwnhub"
 # Where publish-apk.sh looks for the key that signs the F-Droid repo's index.
 HWNHUB_FDROID_KEY_DIR="$HOME/.config/hwnhub/fdroid"
 # No file watching: the clone is built once and thrown away.
@@ -435,7 +438,10 @@ build_into_channel() {
     hub="$PM_WORK_DIR/hwnhub"
     echo "::step Fetching the hwnhub channel"
     rm -rf "$hub"
-    if ! git clone --quiet "https://github.com/$HWNHUB_REPO.git" "$hub" </dev/null; then
+    # No delta search while the borrowed objects are copied: the channel is mostly compressed
+    # builds, and the search doubled the time and memory of the clone (17 s and 1.5 GB).
+    if ! git -c pack.window=0 clone --quiet --reference-if-able "$HWNHUB_LOCAL" --dissociate \
+        "https://github.com/$HWNHUB_REPO.git" "$hub" </dev/null; then
         echo "::fail Cloning $HWNHUB_REPO failed; nothing was pushed"
         exit 1
     fi
